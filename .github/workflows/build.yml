@@ -1,0 +1,51 @@
+name: Build MediaPlayer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Prepare Inno Setup 6
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+          $hash = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          New-Item -ItemType Directory -Path build -Force | Out-Null
+          Invoke-WebRequest $url -OutFile build\inno.exe
+          if ((Get-FileHash build\inno.exe).Hash -ne $hash) { throw 'Inno Setup checksum mismatch' }
+          $dest = Join-Path $PWD 'build\Inno'
+          $install = Start-Process .\build\inno.exe -ArgumentList '/VERYSILENT','/CURRENTUSER','/NORESTART',"/DIR=""$dest""" -Wait -PassThru
+          if ($install.ExitCode -or !(Test-Path "$dest\ISCC.exe")) { throw 'Inno Setup installation failed' }
+          "ISCC=$dest\ISCC.exe" | Out-File $env:GITHUB_ENV -Append
+      - name: Build and run both self-tests
+        shell: cmd
+        run: call build.bat
+      - name: Check per-user installation and removal
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\MediaPlayer'
+          $setup = Start-Process .\dist\MediaPlayerSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup failed with code $($setup.ExitCode)" }
+          $exe = Join-Path $folder 'MediaPlayer.exe'
+          $test = Start-Process $exe -ArgumentList '--selftest' -Wait -PassThru -RedirectStandardOutput 'build\installed.log'
+          Get-Content build\installed.log
+          if ($test.ExitCode -or !(Select-String -Path build\installed.log -SimpleMatch 'PASS:')) { throw "Installed player failed its self-test" }
+          $remove = Start-Process (Join-Path $folder 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path $exe)) { throw "Removal failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MediaPlayerSetup
+          path: dist/MediaPlayerSetup.exe
+          if-no-files-found: error
